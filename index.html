@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Compare ERP quantities and SAP crates by material code, then download an Excel reconciliation.">
+<title>ERP vs SAP Stock Compare</title>
+<style>
+:root{color-scheme:light;--ink:#142f41;--muted:#455f6c;--line:#cbdadf;--blue:#09677b;--blue-deep:#064c5c;--ice:#e7f1f4;font-family:Inter,"Segoe UI",system-ui,sans-serif;background:#f2f6f8;color:var(--ink)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;border-top:6px solid #143e52;background:radial-gradient(ellipse at top right,#dceef0,transparent 46%)}
+main{width:min(100% - 2rem,58rem);margin:auto;padding:clamp(2rem,8vw,5rem) 0 2rem}
+.intro{margin-bottom:2rem}
+.mark{width:2.75rem;height:2.75rem;border-radius:.75rem;background:#143e52;display:flex;align-items:end;justify-content:center;gap:4px;padding:.7rem;margin-bottom:1rem}
+.mark span{width:5px;border-radius:2px;background:#b0e9df}.mark span:nth-child(1){height:42%}.mark span:nth-child(2){height:72%}.mark span:nth-child(3){height:100%}
+h1{font-size:clamp(2.6rem,7vw,4.5rem);letter-spacing:-.065em;line-height:1.02;margin:0 0 .6rem}
+p{color:var(--muted);margin:0;line-height:1.45}
+.intro p{font-size:clamp(1rem,3vw,1.2rem)}
+form,section{background:#fff;padding:clamp(1rem,4vw,2rem);border:1px solid var(--line);border-radius:1.25rem;box-shadow:0 12px 30px #123d5310}
+.files{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1.25rem}
+.file-card{min-width:0;border:1px solid var(--line);border-radius:.9rem;background:#f7fafb;padding:1rem}
+.file-card label{display:block;font-weight:750;font-size:1.1rem;margin-bottom:.25rem}
+.file-card p{font-size:.9rem;margin-bottom:.9rem}
+input[type=file]{display:block;width:100%;font:inherit;font-size:.875rem;color:var(--muted)}
+input::file-selector-button{border:1px solid #abc7cf;border-radius:.55rem;background:#fff;padding:.55rem .7rem;margin-right:.6rem;color:var(--ink);font:inherit;font-weight:650;cursor:pointer}
+button{border:0;border-radius:.65rem;background:var(--blue);color:#fff;padding:.8rem 1.1rem;font:inherit;font-weight:700;cursor:pointer}
+button:hover{background:var(--blue-deep)}button:disabled{opacity:.68;cursor:wait}
+:focus-visible{outline:3px solid #02829a;outline-offset:3px}
+#status{margin-top:1rem}
+#status[data-error]{color:#9d302a}
+section{margin-top:1rem}
+h2{font-size:1.15rem;margin:0 0 1rem}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem;margin:0 0 1.25rem}
+dl div{background:var(--ice);border-radius:.65rem;padding:.75rem 1rem}
+dt{font-size:.875rem;color:var(--muted)}
+dd{font-size:1.35rem;font-weight:750;margin:.15rem 0 0}
+.secondary{background:#e7f1f4;color:#164353}
+.secondary:hover{background:#d6e8ed}
+.privacy{margin:1rem .1rem 0;font-size:.875rem}
+@media(max-width:650px){.files{grid-template-columns:1fr}dl{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:350px){button{width:100%}dl{grid-template-columns:1fr}}
+</style>
+<script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
+</head>
+<body>
+<main>
+  <header class="intro">
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <h1>ERP vs SAP</h1>
+    <p>Compare stock by material code and download the Excel report.</p>
+  </header>
+  <form id="compare-form">
+    <div class="files">
+      <div class="file-card">
+        <label for="sap-file">SAP Excel</label>
+        <p>Use the sheet with Material and Crates.</p>
+        <input id="sap-file" name="sap" type="file" accept=".xlsx,.xls,.xlsm" required>
+      </div>
+      <div class="file-card">
+        <label for="erp-file">ERP Excel</label>
+        <p>Use the sheet with Item Name and Qty.</p>
+        <input id="erp-file" name="erp" type="file" accept=".xlsx,.xls,.xlsm" required>
+      </div>
+    </div>
+    <button id="generate" type="submit">Compare and download Excel</button>
+    <p id="status" role="status" aria-live="polite" hidden></p>
+  </form>
+  <section id="results" aria-label="Comparison results" hidden>
+    <h2>Comparison summary</h2>
+    <dl id="metrics"></dl>
+    <button class="secondary" id="download" type="button">Download again</button>
+  </section>
+  <p class="privacy">Files are processed in this browser.</p>
+</main>
+<script>
+(function (root) {
+  'use strict';
+
+  const fields = {
+    sap: {
+      code: ['material', 'material code', 'sap material code', 'item code'],
+      name: ['material description', 'item description', 'item name', 'description'],
+      qty: ['crates', 'sap crates', 'crate qty', 'crates qty'],
+    },
+    erp: {
+      code: ['material', 'material code', 'erp material code', 'item code', 'erp code'],
+      name: ['item name', 'item description', 'material description', 'product description', 'description'],
+      qty: ['qty', 'quantity', 'erp qty'],
+      location: ['location', 'bin'],
+      batch: ['private marka', 'batch', 'lot no'],
+      unit: ['unit', 'uom'],
+    },
+  };
+  const clean = value => String(value ?? '').trim().replace(/\s+/g, ' ');
+  const heading = value => clean(value).toLowerCase().replace(/[^a-z0-9 ]+/g, '');
+  const codeKey = value => clean(value).toUpperCase().replace(/^(?:ICA|RTE)\s*\/\s*/, '');
+  const totalRow = value => /^(?:grand\s*total|sub\s*total|total)\s*:?$/i.test(clean(value));
+
+  function findTable(book, side, xlsx) {
+    const candidates = [];
+    for (const name of book.SheetNames) {
+      const rows = xlsx.utils.sheet_to_json(book.Sheets[name], {header:1, defval:null, blankrows:true, raw:true});
+      for (let at = 0; at < Math.min(rows.length, 40); at++) {
+        const headers = rows[at].map(heading);
+        const columns = {};
+        for (const [key, aliases] of Object.entries(fields[side])) {
+          columns[key] = aliases.map(alias => headers.indexOf(alias)).find(i => i !== -1) ?? -1;
+        }
+        const required = side === 'sap' ? ['code','name','qty'] : ['name','qty'];
+        if (!required.every(key => columns[key] >= 0)) continue;
+        const title = heading(name);
+        const score = side === 'sap' ? title === 'crates' ? 3 : title === 'sheet2' ? 2 : 1 : 1;
+        candidates.push({name, rows, at, columns, score});
+        break;
+      }
+    }
+    candidates.sort((a,b) => b.score-a.score);
+    if (!candidates.length) {
+      const expected = side === 'sap' ? 'Material, Material Description and Crates' : 'Item Name and Qty';
+      throw new Error(`${side.toUpperCase()} file: could not find ${expected} headers.`);
+    }
+    if (candidates.length > 1 && candidates[0].score === candidates[1].score) {
+      throw new Error(`${side.toUpperCase()} file has more than one stock sheet. Keep the intended stock table in a single sheet.`);
+    }
+    return candidates[0];
+  }
+
+  function quantity(value, where, allowBlank) {
+    const str = clean(value).replaceAll(',', '');
+    if (!str && allowBlank) return 0;
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(str) || !Number.isFinite(Number(str))) {
+      throw new Error(`${where}: the quantity is missing or invalid.`);
+    }
+    return Number(str);
+  }
+
+  function itemFromERP(value, explicit) {
+    let name = clean(value);
+    const [token] = name.split(' ');
+    const possibleCode = codeKey(token);
+    // A code field can contain valid alphanumerics such as PNRCP01 or a numeric identifier.
+    const embedded = /\d/.test(possibleCode) && /^[A-Z0-9_-]+$/.test(possibleCode);
+    const code = codeKey(explicit) || (embedded ? possibleCode : '');
+    const original = clean(explicit) || (embedded ? token : /^(?:ICA|RTE)\//i.test(token) ? token : '');
+    if (embedded && (!explicit || possibleCode === code)) name = clean(name.slice(token.length));
+    else if (!embedded && /^(?:ICA|RTE)\//i.test(name)) name = name.replace(/^(?:ICA|RTE)\s*\/\s*/i, '');
+    return {code, original, name: clean(name.split('/')[0]) || name};
+  }
+
+  function readRows(book, side, xlsx) {
+    const table = findTable(book, side, xlsx);
+    const rows = [];
+    for (let at = table.at + 1; at < table.rows.length; at++) {
+      const cells = table.rows[at];
+      const get = key => cells[table.columns[key]];
+      const name = clean(get('name'));
+      const rawCode = clean(get('code'));
+      if (totalRow(rawCode) || totalRow(name) || (!rawCode && totalRow(cells[0]))) continue;
+      if (!name && !rawCode) {
+        if (!clean(get('qty'))) continue;
+        throw new Error(`${side.toUpperCase()} ${table.name}, row ${at+1}: item name or code is missing.`);
+      }
+      const qty = quantity(get('qty'), `${side.toUpperCase()} ${table.name}, row ${at+1}`, side === 'sap');
+      if (side === 'sap') {
+        if (!rawCode) throw new Error(`SAP ${table.name}, row ${at+1}: material code is missing.`);
+        rows.push({row:at+1,code:codeKey(rawCode),original:rawCode,name,qty});
+      } else {
+        rows.push({row:at+1,...itemFromERP(name,rawCode),item:name,qty,location:clean(get('location')),batch:clean(get('batch')),unit:clean(get('unit'))});
+      }
+    }
+    if (!rows.length) throw new Error(`${side.toUpperCase()} file: no material rows found.`);
+    return {sheet:table.name,rows};
+  }
+
+  function productName(name) {
+    return clean(name).toUpperCase()
+      .replace(/^(?:(?:AMUL|A)\s+)?IC\s+|^AMUL\s+/,'')
+      .replace(/\bTRU\s+(?=JC\b|TUB\b)/g,'')
+      .replace(/\bTROP\.?\s+(?=PINEAPPLE)/g,'')
+      .replace(/\b(\d+)\s*(ML|GM|KG|LTR|L)\b/g,'$1$2')
+      .replace(/\s*\([\dX*\s]+\)?\s*$/,'')
+      .replace(/[^A-Z0-9 ]+/g,' ')
+      .replace(/\s+/g,' ').trim();
+  }
+
+  function reportData(erp, sap) {
+    const byCode = new Map();
+    const add = (row, side) => {
+      const code = row.code || 'NO CODE: '+ productName(row.name);
+      if (!byCode.has(code)) byCode.set(code,{code,erp:[],sap:[]});
+      byCode.get(code)[side].push(row);
+    };
+    erp.rows.forEach(row => add(row,'erp'));
+    sap.rows.forEach(row => add(row,'sap'));
+    const count = {match:0,variance:0,erpOnly:0,sapOnly:0,sapZero:0,both:0};
+    const sum = rows => rows.reduce((n,r) => n+r.qty,0);
+    const names = rows => [...new Set(rows.map(row=>row.name).filter(Boolean))].join(' / ');
+    const nearIdentity = (a,b) => a===b || (a.length>=15 && b.startsWith(a) && /^\d/.test(b.slice(a.length).trim()));
+    const rows = [...byCode.values()].map(group => {
+      const e = sum(group.erp), s = sum(group.sap);
+      const difference = Number((e-s).toPrecision(14));
+      const erpNames = names(group.erp), sapNames = names(group.sap);
+      let status;
+      if (group.sap.length && s === 0) count.sapZero++;
+      if (group.erp.length && group.sap.length) {
+        count.both++;
+        if (!difference) {status='Qty match';count.match++;}
+        else {status=difference>0 ? 'ERP higher' : 'ERP lower';count.variance++;}
+      } else if (group.erp.length) {status='ERP only';count.erpOnly++;}
+      else if (s === 0) status='SAP zero, no ERP';
+      else {status='SAP only';count.sapOnly++;}
+      let review = '';
+      if (!group.erp[0]?.code && group.erp.length) review='ERP material code missing';
+      else if (group.sap.length && group.erp.length && erpNames.split(' / ').some(n => !group.sap.some(r=>nearIdentity(productName(n),productName(r.name)) || nearIdentity(productName(r.name),productName(n))))) {
+        review='Check item names';
+      }
+      return [group.code,sapNames,erpNames,e,s,difference,status,review];
+    });
+    const rank = {'ERP higher':0,'ERP lower':0,'ERP only':1,'SAP only':1,'Qty match':2,'SAP zero, no ERP':3};
+    rows.sort((a,b)=>rank[a[6]]-rank[b[6]] || Math.abs(b[5])-Math.abs(a[5]) || a[0].localeCompare(b[0]));
+    const sapByName = new Map();
+    const sapByStem = new Map();
+    const stem = name => name.replace(/\s+\d+(?:ML|GM|KG|LTR|L)?$/,'');
+    function addName(table, name, row) {
+      if (!table.has(name)) table.set(name,new Map());
+      table.get(name).set(row.code,row.name);
+    }
+    for (const row of sap.rows) {
+      const name = productName(row.name);
+      if (!name) continue;
+      addName(sapByName,name,row);
+      if (stem(name).length>=14) addName(sapByStem,stem(name),row);
+    }
+    const issues = new Map();
+    for (const row of erp.rows) {
+      const name = productName(row.name);
+      const matches = sapByName.get(name) ?? sapByStem.get(stem(name));
+      const suffixCode = row.code.endsWith('-AMUL') ? row.code.slice(0,-5) : '';
+      const suffixMatch = suffixCode && byCode.get(suffixCode)?.sap[0];
+      const target = suffixMatch ? [suffixMatch.code,suffixMatch.name] : matches?.size === 1 ? [...matches][0] : null;
+      if (!target || row.code === target[0]) continue;
+      const key = [row.code,name,target[0]].join('|');
+      if (!issues.has(key)) issues.set(key,[target[1],row.original || '',target[0],0,suffixMatch ? 'Suffix difference' : row.code ? 'Similar item name. Verify pack.' : 'ERP code missing']);
+      issues.get(key)[3]+=row.qty;
+    }
+    return {rows,count,issues:[...issues.values()].sort((a,b)=>a[0].localeCompare(b[0])),erpTotal:sum(erp.rows),sapTotal:sum(sap.rows)};
+  }
+
+  function workbook(erp, sap, result, xlsx, filenames) {
+    const book=xlsx.utils.book_new();
+    function sheet(name, headers, rows, widths, filter=true) {
+      const ws=xlsx.utils.aoa_to_sheet([headers,...rows]);
+      ws['!cols']=widths.map(wch=>({wch}));
+      if (filter) ws['!autofilter']={ref:ws['!ref']};
+      xlsx.utils.book_append_sheet(book,ws,name);
+    }
+    const t=result.count;
+    sheet('Summary',['Metric','Value'],[
+      ['ERP Qty',result.erpTotal],['SAP Crates',result.sapTotal],['ERP − SAP',result.erpTotal-result.sapTotal],
+      ['Codes present in both',t.both],['Same quantity',t.match],['Different quantity',t.variance],
+      ['ERP only groups',t.erpOnly],['SAP only with stock',t.sapOnly],['SAP zero-crate codes',t.sapZero],
+      ['Code review entries',result.issues.length],['ERP source',filenames.erp+' / '+erp.sheet],
+      ['SAP source',filenames.sap+' / '+sap.sheet],
+      ['Quantity basis','ERP Qty vs SAP Crates. CT and CRATES use the quantities supplied.'],
+      ['Code matching','Case-insensitive. ICA/ and RTE/ prefixes removed. ERP suffixes retained.'],
+      ['Name review','Review candidates do not reassign material codes.'],
+    ],[29,92],false);
+    sheet('Material Comparison',['Material Code','SAP Description','ERP Item Name','ERP Qty','SAP Crates','ERP − SAP','Status','Name Check'],result.rows,[24,55,63,14,14,15,24,28]);
+    sheet('Same Name Different Code',['Item Name','ERP Code as Supplied','SAP Code','ERP Qty on This Code','Review'],result.issues,[55,25,20,23,39]);
+    sheet('ERP Source',['Source Row','Item Name as Supplied','Original ERP Code','Comparison Code','Qty','Unit','Location','Batch'],erp.rows.map(r=>[r.row,r.item,r.original,r.code,r.qty,r.unit,r.location,r.batch]),[14,78,24,21,13,14,28,19]);
+    sheet('SAP Source',['Source Row','Material Code as Supplied','Material Description','Crates'],sap.rows.map(r=>[r.row,r.original,r.name,r.qty]),[14,26,64,14]);
+    return book;
+  }
+
+  root.StockCompare = {readRows,reportData,workbook};
+})(typeof globalThis === 'undefined' ? window : globalThis);
+
+'use strict';
+const form=document.querySelector('#compare-form');
+const sapInput=document.querySelector('#sap-file');
+const erpInput=document.querySelector('#erp-file');
+const submit=document.querySelector('#generate');
+const status=document.querySelector('#status');
+const resultPanel=document.querySelector('#results');
+const metrics=document.querySelector('#metrics');
+const again=document.querySelector('#download');
+let report;
+let reportName;
+
+function message(text,error=false) {
+  status.textContent=text;
+  status.hidden=!text;
+  status.toggleAttribute('data-error',error);
+}
+function download() {
+  if (report) XLSX.writeFile(report,reportName,{compression:true});
+}
+function showMetrics(result) {
+  const items=[
+    ['ERP Qty',result.erpTotal],['SAP crates',result.sapTotal],['ERP − SAP',result.erpTotal-result.sapTotal],
+    ['Material codes in both',result.count.both],['Matched codes with qty differences',result.count.variance],
+    ['SAP zero-crate codes',result.count.sapZero],
+  ];
+  metrics.replaceChildren(...items.map(([label,value])=>{
+    const card=document.createElement('div');
+    const name=document.createElement('dt');
+    const count=document.createElement('dd');
+    name.textContent=label;
+    count.textContent=value.toLocaleString('en-IN',{maximumFractionDigits:8});
+    card.append(name,count);
+    return card;
+  }));
+  resultPanel.hidden=false;
+}
+form.addEventListener('change',()=>{
+  report=undefined;
+  resultPanel.hidden=true;
+  message('');
+});
+form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const sapFile=sapInput.files[0], erpFile=erpInput.files[0];
+  if (!sapFile || !erpFile) return;
+  submit.disabled=true;
+  sapInput.disabled=true;
+  erpInput.disabled=true;
+  resultPanel.hidden=true;
+  report=undefined;
+  message('Reading files and comparing quantities…');
+  try {
+    if (!globalThis.XLSX) throw new Error('Excel reader did not load. Refresh the page and try again.');
+    const [sapBuffer,erpBuffer]=await Promise.all([sapFile.arrayBuffer(),erpFile.arrayBuffer()]);
+    const open=(buffer,label)=>{
+      try {return XLSX.read(buffer,{type:'array'});}
+      catch {throw new Error(label+' file could not be opened. Select a valid Excel file.');}
+    };
+    const sap=StockCompare.readRows(open(sapBuffer,'SAP'),'sap',XLSX);
+    const erp=StockCompare.readRows(open(erpBuffer,'ERP'),'erp',XLSX);
+    const result=StockCompare.reportData(erp,sap);
+    report=StockCompare.workbook(erp,sap,result,XLSX,{erp:erpFile.name,sap:sapFile.name});
+    const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata'}).format(new Date());
+    reportName=`ERP_vs_SAP_${date}.xlsx`;
+    showMetrics(result);
+    download();
+    message('Report ready. Use Download again if the file did not open or save.');
+  } catch(error) {
+    message(error.message || 'The comparison could not be completed.',true);
+  } finally {
+    submit.disabled=false;
+    sapInput.disabled=false;
+    erpInput.disabled=false;
+  }
+});
+again.addEventListener('click',()=>{
+  try {download();}
+  catch {message('Download failed. Generate the report again.',true);}
+});
+</script>
+</body>
+</html>
