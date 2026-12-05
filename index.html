@@ -163,7 +163,7 @@ dd{font-size:1.35rem;font-weight:750;margin:.15rem 0 0}
       const qty = quantity(get('qty'), `${side.toUpperCase()} ${table.name}, row ${at+1}`, side === 'sap');
       if (side === 'sap') {
         if (!rawCode) throw new Error(`SAP ${table.name}, row ${at+1}: material code is missing.`);
-        rows.push({row:at+1,code:codeKey(rawCode),original:rawCode,name,qty});
+        rows.push({row:at+1,code:codeKey(rawCode),original:rawCode,name,qty:Math.trunc(qty)});
       } else {
         rows.push({row:at+1,...itemFromERP(name,rawCode),item:name,qty,location:clean(get('location')),batch:clean(get('batch')),unit:clean(get('unit'))});
       }
@@ -261,7 +261,7 @@ dd{font-size:1.35rem;font-weight:750;margin:.15rem 0 0}
       ['ERP only groups',t.erpOnly],['SAP only with stock',t.sapOnly],['SAP zero-crate codes',t.sapZero],
       ['Code review entries',result.issues.length],['ERP source',filenames.erp+' / '+erp.sheet],
       ['SAP source',filenames.sap+' / '+sap.sheet],
-      ['Quantity basis','ERP Qty vs SAP Crates. CT and CRATES use the quantities supplied.'],
+      ['Quantity basis','ERP Qty vs SAP Crates. SAP crate decimals are dropped per row. ERP quantities use the values supplied.'],
       ['Code matching','Case-insensitive. ICA/ and RTE/ prefixes removed. ERP suffixes retained.'],
       ['Name review','Review candidates do not reassign material codes.'],
     ],[29,92],false);
